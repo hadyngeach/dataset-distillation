@@ -5,4 +5,8 @@ __pycache__/
 data/
 checkpoints/
 
-distiller.py
+runs/
+legacy/
+scripts/
+
+*.egg-info/

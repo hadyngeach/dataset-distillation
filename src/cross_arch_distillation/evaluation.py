@@ -2,6 +2,7 @@ import logging
 
 import torch
 import torch.nn.functional as F
+from torch.utils.data import DataLoader, TensorDataset
 
 from .models.factory import make_eval_model, sample_init
 from .utils import forward
@@ -24,10 +25,20 @@ def test_accuracy(template_model, params, test_loader, device):
 
 
 # evaluates synthetic data performance on randomly intialised networks
-def evaluate(template_model, images, labels, test_loader, num_inits, args, device, model_factory=make_eval_model):
+def evaluate(template_model, images, labels, test_loader, num_inits, args, device,
+             model_factory=make_eval_model, *, batch_size=None):
     accs = []
     train_accs = []
     images_eval = images.detach()
+    # GM opts into shuffled minibatches. Keep the existing full-batch DM path.
+    train_loader = None
+    if batch_size is not None:
+        train_loader = DataLoader(
+            TensorDataset(images_eval, labels.detach()),
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=0,
+        )
     for _ in range(num_inits):
         params = sample_init(args, device, model_factory)
         optimiser = torch.optim.SGD(
@@ -37,11 +48,13 @@ def evaluate(template_model, images, labels, test_loader, num_inits, args, devic
             weight_decay=0.0005
         )
         for epoch in range(args.eval_epochs + 1):
-            optimiser.zero_grad(set_to_none=True)
-            logits = forward(template_model, params, images_eval)
-            loss = F.cross_entropy(logits, labels)
-            loss.backward()
-            optimiser.step()
+            batches = train_loader if train_loader is not None else ((images_eval, labels),)
+            for x, y in batches:
+                optimiser.zero_grad(set_to_none=True)
+                logits = forward(template_model, params, x)
+                loss = F.cross_entropy(logits, y)
+                loss.backward()
+                optimiser.step()
             if epoch == args.eval_epochs // 2 + 1:
                 optimiser = torch.optim.SGD(
                     list(params.values()),

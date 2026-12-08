@@ -3,6 +3,7 @@ import logging
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.data import DataLoader, TensorDataset
 
 from .artifacts import save_distilled, write_metrics
 from .constants import CIFAR_IMAGE_SHAPE
@@ -35,14 +36,21 @@ def matching_loss(s_grads, t_grads, device):
 
 
 def update_network(template_model, params, images, labels, args):
-    for _ in range(args.theta_steps):
-        logits = forward(template_model, params, images)
-        loss = F.cross_entropy(logits, labels)
-        grads = torch.autograd.grad(loss, tuple(params.values()))
-        params = { # update network params
-            name: (p - args.theta_lr * g).detach().requires_grad_(True)
-            for (name, p), g in zip(params.items(), grads)
-        }
+    train_loader = DataLoader(
+        TensorDataset(images.detach(), labels.detach()),
+        batch_size=args.network_batch_size,
+        shuffle=True,
+        num_workers=0,
+    )
+    for _ in range(args.network_epochs):
+        for x, y in train_loader:
+            logits = forward(template_model, params, x)
+            loss = F.cross_entropy(logits, y)
+            grads = torch.autograd.grad(loss, tuple(params.values()))
+            params = {
+                name: (p - args.theta_lr * g).detach().requires_grad_(True)
+                for (name, p), g in zip(params.items(), grads)
+            }
     return params
 
 
@@ -69,7 +77,8 @@ def main(args):
         momentum=0.5
     )
 
-    mean, std = evaluate(evaluation_model, images, labels, test_loader, args.eval_inits, args, device) # evaluate initial synthetic images
+    mean, std = evaluate(evaluation_model, images, labels, test_loader, args.eval_inits, args, device,
+                         batch_size=args.eval_batch_size)
     logger.info(f"iter 0 (before distillation): test acc = {mean:.4f} +/- {std:.4f}")
     write_metrics(args, "initial", 0, mean=mean, std=std, num_inits=args.eval_inits)
     images_before = images.detach().clone()
@@ -112,7 +121,8 @@ def main(args):
             logger.info(f"iter {k}: loss = {mean_loss.item():.4f}")
 
         if k % args.eval_every == 0:
-            mean, std = evaluate(evaluation_model, images, labels, test_loader, args.eval_inits, args, device)
+            mean, std = evaluate(evaluation_model, images, labels, test_loader, args.eval_inits, args, device,
+                                 batch_size=args.eval_batch_size)
             logger.info(f"iter {k}: test acc = {mean:.4f} +/- {std:.4f}")
             write_metrics(args, "evaluation", k, mean=mean, std=std, num_inits=args.eval_inits)
             save_distilled(images, f"iter{k}", args, labels=labels)
@@ -122,7 +132,8 @@ def main(args):
     logger.info(f"Mean absolute image change: {change:.8f}")
 
     # perform final evaluation
-    mean, std = evaluate(evaluation_model, images, labels, test_loader, args.final_eval_inits, args, device)
+    mean, std = evaluate(evaluation_model, images, labels, test_loader, args.final_eval_inits, args, device,
+                         batch_size=args.eval_batch_size)
     logger.info(f"FINAL ({args.final_eval_inits} held-out inits): test acc = {mean:.4f} +/- {std:.4f}")
     write_metrics(args, "final", args.num_iters, mean=mean, std=std, num_inits=args.final_eval_inits)
     save_distilled(images, "final", args, labels=labels)

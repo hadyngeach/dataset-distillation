@@ -42,8 +42,13 @@ def parse_args(argv=None):
         if method == "dm":
             subparser.add_argument("--dsa-strategy", type=str, default="color_crop_cutout_flip_scale_rotate")
         elif method == "gm":
-            subparser.add_argument("--inner-steps", type=int, default=1)  # Middle loop (T)
-            subparser.add_argument("--theta-steps", type=int, default=1)   # Network updates
+            subparser.add_argument("--inner-steps", type=int,
+                                   help="matching rounds per sampled network (default: IPC schedule)")
+            subparser.add_argument("--network-epochs", "--theta-steps", dest="network_epochs", type=int,
+                                   help="network-training epochs between matches (default: IPC schedule); "
+                                        "--theta-steps is an alias and now counts epochs")
+            subparser.add_argument("--network-batch-size", type=int, default=256)
+            subparser.add_argument("--eval-batch-size", type=int, default=256)
         else:
             subparser.add_argument("--steps", type=int, default=10)
             subparser.add_argument("--epochs", type=int, default=3)
@@ -56,8 +61,20 @@ def parse_args(argv=None):
 
     args = parser.parse_args(argv)
     args.eval_model = args.eval_model or args.model
+    if args.method == "gm":
+        schedules = {1: (1, 1), 10: (10, 50), 20: (20, 25),
+                     30: (30, 20), 40: (40, 15), 50: (50, 10)}
+        schedule = schedules.get(args.images_per_class)
+        if schedule is None and (args.inner_steps is None or args.network_epochs is None):
+            parser.error("GM needs explicit --inner-steps and --network-epochs for IPC values "
+                         "outside 1, 10, 20, 30, 40, 50")
+        if args.inner_steps is None:
+            args.inner_steps = schedule[0]
+        if args.network_epochs is None:
+            args.network_epochs = schedule[1]
     for name in ("num_classes", "batch_size", "eval_every", "eval_inits", "final_eval_inits",
-                 "net_width", "images_per_class", "inner_steps", "theta_steps", "steps",
+                 "net_width", "images_per_class", "inner_steps", "network_epochs",
+                 "network_batch_size", "eval_batch_size", "steps",
                  "epochs", "inits_per_iter", "decay_epochs"):
         if hasattr(args, name) and getattr(args, name) < 1:
             parser.error(f"--{name.replace('_', '-')} must be positive")
